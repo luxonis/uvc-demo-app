@@ -1,0 +1,17 @@
+/build/
+/build-*/
+/out/
+/captures/
+/.vs/
+/CMakeFiles/
+/CMakeCache.txt
+/cmake_install.cmake
+/compile_commands.json
+/StillCaptureApp.dir/
+/Debug/
+/Release/
+/x64/
+*.sln
+*.vcxproj
+*.vcxproj.filters
+*.vcxproj.user
