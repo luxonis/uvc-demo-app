@@ -3,6 +3,7 @@
 #include <mfapi.h>
 
 #include <algorithm>
+#include <cwchar>
 #include <sstream>
 
 namespace stillcapture
@@ -12,6 +13,60 @@ namespace
 HMENU ControlIdMenu(int id)
 {
     return reinterpret_cast<HMENU>(static_cast<INT_PTR>(id));
+}
+
+void SetControlText(HWND control, const std::wstring& text)
+{
+    if (control != nullptr)
+    {
+        SetWindowTextW(control, text.c_str());
+    }
+}
+
+std::wstring FormatNumericControlInfo(const NumericControlInfo& control)
+{
+    if (!control.available)
+    {
+        return FAILED(control.status) ? (L"Unavailable: " + HrToString(control.status)) : L"Unavailable";
+    }
+
+    std::wstringstream stream;
+    stream << L"current=" << control.currentValue
+           << L", range=[" << control.minimum << L", " << control.maximum << L"]"
+           << L", step=" << control.step
+           << L", default=" << control.defaultValue;
+
+    if (control.supportsAuto)
+    {
+        stream << L", mode=" << (control.isAuto ? L"auto" : L"manual");
+    }
+
+    return stream.str();
+}
+
+std::wstring FormatVendorControlInfo(const VendorControlInfo& control)
+{
+    if (!control.available)
+    {
+        return FAILED(control.status) ? (L"Unavailable: " + HrToString(control.status)) : L"Unavailable";
+    }
+
+    std::wstringstream stream;
+    stream << L"raw u" << (control.valueSize * 8) << L"=" << control.currentValue
+           << L", node=" << control.nodeId
+           << L", selector=" << control.propertyId;
+
+    if (!control.nodeName.empty())
+    {
+        stream << L", name=" << control.nodeName;
+    }
+
+    if (!control.nodeTypeText.empty())
+    {
+        stream << L", type=" << control.nodeTypeText;
+    }
+
+    return stream.str();
 }
 } // namespace
 
@@ -42,8 +97,8 @@ bool App::Create(HINSTANCE instance)
         WS_OVERLAPPEDWINDOW | WS_VISIBLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,
-        1180,
-        760,
+        1240,
+        860,
         nullptr,
         nullptr,
         instance,
@@ -117,6 +172,162 @@ void App::CreateChildControls()
                                       nullptr,
                                       nullptr);
 
+    m_controlsRefreshButton = CreateWindowExW(0,
+                                              WC_BUTTONW,
+                                              L"Load Controls",
+                                              WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                              0,
+                                              0,
+                                              0,
+                                              0,
+                                              m_window,
+                                              ControlIdMenu(IDC_CONTROLS_REFRESH_BUTTON),
+                                              nullptr,
+                                              nullptr);
+
+    m_controlsApplyButton = CreateWindowExW(0,
+                                            WC_BUTTONW,
+                                            L"Apply Controls",
+                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                            0,
+                                            0,
+                                            0,
+                                            0,
+                                            m_window,
+                                            ControlIdMenu(IDC_CONTROLS_APPLY_BUTTON),
+                                            nullptr,
+                                            nullptr);
+
+    m_brightnessLabel = CreateWindowExW(0,
+                                        WC_STATICW,
+                                        L"Brightness",
+                                        WS_CHILD | WS_VISIBLE,
+                                        0,
+                                        0,
+                                        0,
+                                        0,
+                                        m_window,
+                                        ControlIdMenu(IDC_BRIGHTNESS_LABEL),
+                                        nullptr,
+                                        nullptr);
+
+    m_brightnessEdit = CreateWindowExW(WS_EX_CLIENTEDGE,
+                                       WC_EDITW,
+                                       L"",
+                                       WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                       0,
+                                       0,
+                                       0,
+                                       0,
+                                       m_window,
+                                       ControlIdMenu(IDC_BRIGHTNESS_EDIT),
+                                       nullptr,
+                                       nullptr);
+
+    m_brightnessInfo = CreateWindowExW(0,
+                                       WC_STATICW,
+                                       L"Brightness unavailable",
+                                       WS_CHILD | WS_VISIBLE,
+                                       0,
+                                       0,
+                                       0,
+                                       0,
+                                       m_window,
+                                       ControlIdMenu(IDC_BRIGHTNESS_INFO),
+                                       nullptr,
+                                       nullptr);
+
+    m_exposureLabel = CreateWindowExW(0,
+                                      WC_STATICW,
+                                      L"Exposure",
+                                      WS_CHILD | WS_VISIBLE,
+                                      0,
+                                      0,
+                                      0,
+                                      0,
+                                      m_window,
+                                      ControlIdMenu(IDC_EXPOSURE_LABEL),
+                                      nullptr,
+                                      nullptr);
+
+    m_exposureEdit = CreateWindowExW(WS_EX_CLIENTEDGE,
+                                     WC_EDITW,
+                                     L"",
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                     0,
+                                     0,
+                                     0,
+                                     0,
+                                     m_window,
+                                     ControlIdMenu(IDC_EXPOSURE_EDIT),
+                                     nullptr,
+                                     nullptr);
+
+    m_exposureAuto = CreateWindowExW(0,
+                                     WC_BUTTONW,
+                                     L"Auto",
+                                     WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_AUTOCHECKBOX,
+                                     0,
+                                     0,
+                                     0,
+                                     0,
+                                     m_window,
+                                     ControlIdMenu(IDC_EXPOSURE_AUTO),
+                                     nullptr,
+                                     nullptr);
+
+    m_exposureInfo = CreateWindowExW(0,
+                                     WC_STATICW,
+                                     L"Exposure unavailable",
+                                     WS_CHILD | WS_VISIBLE,
+                                     0,
+                                     0,
+                                     0,
+                                     0,
+                                     m_window,
+                                     ControlIdMenu(IDC_EXPOSURE_INFO),
+                                     nullptr,
+                                     nullptr);
+
+    m_vendorLabel = CreateWindowExW(0,
+                                    WC_STATICW,
+                                    L"Vendor #1",
+                                    WS_CHILD | WS_VISIBLE,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
+                                    m_window,
+                                    ControlIdMenu(IDC_VENDOR_LABEL),
+                                    nullptr,
+                                    nullptr);
+
+    m_vendorEdit = CreateWindowExW(WS_EX_CLIENTEDGE,
+                                   WC_EDITW,
+                                   L"",
+                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   m_window,
+                                   ControlIdMenu(IDC_VENDOR_EDIT),
+                                   nullptr,
+                                   nullptr);
+
+    m_vendorInfo = CreateWindowExW(0,
+                                   WC_STATICW,
+                                   L"Vendor control unavailable",
+                                   WS_CHILD | WS_VISIBLE,
+                                   0,
+                                   0,
+                                   0,
+                                   0,
+                                   m_window,
+                                   ControlIdMenu(IDC_VENDOR_INFO),
+                                   nullptr,
+                                   nullptr);
+
     m_capabilityList = CreateWindowExW(WS_EX_CLIENTEDGE,
                                        WC_LISTVIEWW,
                                        L"",
@@ -145,6 +356,7 @@ void App::CreateChildControls()
 
     ListView_SetExtendedListViewStyle(m_capabilityList, LVS_EX_FULLROWSELECT | LVS_EX_GRIDLINES | LVS_EX_DOUBLEBUFFER);
     InitializeListViewColumns();
+    ResetControlInfo();
 }
 
 void App::LayoutControls(int width, int height)
@@ -160,7 +372,35 @@ void App::LayoutControls(int width, int height)
     MoveWindow(m_inspectButton, buttonX2, topRowY, kButtonWidth, kControlHeight, TRUE);
     MoveWindow(m_captureButton, buttonX3, topRowY, kButtonWidth, kControlHeight, TRUE);
 
-    const int listTop = topRowY + kControlHeight + kMargin;
+    const int controlsTop = topRowY + kControlHeight + kMargin;
+    const int labelWidth = 82;
+    const int editWidth = 96;
+    const int autoWidth = 64;
+    const int panelButtonWidth = kWideButtonWidth;
+    const int panelButtonX2 = width - kMargin - panelButtonWidth;
+    const int panelButtonX1 = panelButtonX2 - kMargin - panelButtonWidth;
+    const int infoX = kMargin + labelWidth + kMargin + editWidth + kMargin + autoWidth + kMargin;
+    const int infoWidth = std::max(220, panelButtonX1 - kMargin - infoX);
+    const int row2Y = controlsTop + kControlHeight + kControlPanelRowGap;
+    const int row3Y = row2Y + kControlHeight + kControlPanelRowGap;
+
+    MoveWindow(m_brightnessLabel, kMargin, controlsTop + 4, labelWidth, kControlHeight, TRUE);
+    MoveWindow(m_brightnessEdit, kMargin + labelWidth + kMargin, controlsTop, editWidth, kControlHeight, TRUE);
+    MoveWindow(m_brightnessInfo, infoX, controlsTop + 4, infoWidth, kControlHeight, TRUE);
+
+    MoveWindow(m_exposureLabel, kMargin, row2Y + 4, labelWidth, kControlHeight, TRUE);
+    MoveWindow(m_exposureEdit, kMargin + labelWidth + kMargin, row2Y, editWidth, kControlHeight, TRUE);
+    MoveWindow(m_exposureAuto, kMargin + labelWidth + kMargin + editWidth + kMargin, row2Y, autoWidth, kControlHeight, TRUE);
+    MoveWindow(m_exposureInfo, infoX, row2Y + 4, infoWidth, kControlHeight, TRUE);
+
+    MoveWindow(m_vendorLabel, kMargin, row3Y + 4, labelWidth, kControlHeight, TRUE);
+    MoveWindow(m_vendorEdit, kMargin + labelWidth + kMargin, row3Y, editWidth, kControlHeight, TRUE);
+    MoveWindow(m_vendorInfo, infoX, row3Y + 4, infoWidth, kControlHeight, TRUE);
+
+    MoveWindow(m_controlsRefreshButton, panelButtonX1, controlsTop, panelButtonWidth, kControlHeight, TRUE);
+    MoveWindow(m_controlsApplyButton, panelButtonX2, controlsTop, panelButtonWidth, kControlHeight, TRUE);
+
+    const int listTop = row3Y + kControlHeight + kMargin;
     const int listHeight = std::max(180, height - listTop - kLogHeight - (kMargin * 3));
     MoveWindow(m_capabilityList, kMargin, listTop, width - (kMargin * 2), listHeight, TRUE);
     MoveWindow(m_logEdit,
@@ -208,6 +448,38 @@ void App::AppendLog(const std::wstring& line)
     SendMessageW(m_logEdit, EM_REPLACESEL, FALSE, reinterpret_cast<LPARAM>(entry.c_str()));
 }
 
+void App::ResetControlInfo()
+{
+    m_controls = {};
+    UpdateControlPanel();
+}
+
+void App::UpdateControlPanel()
+{
+    const bool hasDevice = SelectedDevice() != nullptr;
+
+    SetControlText(m_brightnessEdit, m_controls.brightness.available ? std::to_wstring(m_controls.brightness.currentValue) : L"");
+    SetControlText(m_exposureEdit, m_controls.exposure.available ? std::to_wstring(m_controls.exposure.currentValue) : L"");
+    SetControlText(m_vendorEdit, m_controls.vendor.available ? std::to_wstring(m_controls.vendor.currentValue) : L"");
+    SetControlText(m_brightnessInfo, FormatNumericControlInfo(m_controls.brightness));
+    SetControlText(m_exposureInfo, FormatNumericControlInfo(m_controls.exposure));
+    SetControlText(m_vendorInfo, FormatVendorControlInfo(m_controls.vendor));
+
+    SendMessageW(m_exposureAuto,
+                 BM_SETCHECK,
+                 (m_controls.exposure.available && m_controls.exposure.supportsAuto && m_controls.exposure.isAuto)
+                     ? BST_CHECKED
+                     : BST_UNCHECKED,
+                 0);
+
+    EnableWindow(m_controlsRefreshButton, hasDevice);
+    EnableWindow(m_controlsApplyButton, hasDevice);
+    EnableWindow(m_brightnessEdit, m_controls.brightness.available);
+    EnableWindow(m_exposureEdit, m_controls.exposure.available);
+    EnableWindow(m_exposureAuto, m_controls.exposure.available && m_controls.exposure.supportsAuto);
+    EnableWindow(m_vendorEdit, m_controls.vendor.available);
+}
+
 const DeviceInfo* App::SelectedDevice() const
 {
     const LRESULT selection = SendMessageW(m_deviceCombo, CB_GETCURSEL, 0, 0);
@@ -247,12 +519,40 @@ const CapabilityInfo* App::PreferredCapability() const
     return m_capabilities.empty() ? nullptr : &m_capabilities.front();
 }
 
+bool App::TryReadEditLong(HWND edit, long* value) const
+{
+    if (edit == nullptr || value == nullptr)
+    {
+        return false;
+    }
+
+    const int length = GetWindowTextLengthW(edit);
+    if (length <= 0)
+    {
+        return false;
+    }
+
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    GetWindowTextW(edit, text.data(), length + 1);
+
+    wchar_t* end = nullptr;
+    const long parsed = wcstol(text.c_str(), &end, 0);
+    if (end == text.c_str() || (end != nullptr && *end != L'\0'))
+    {
+        return false;
+    }
+
+    *value = parsed;
+    return true;
+}
+
 void App::RefreshDevices()
 {
     m_devices.clear();
     m_capabilities.clear();
     SendMessageW(m_deviceCombo, CB_RESETCONTENT, 0, 0);
     ListView_DeleteAllItems(m_capabilityList);
+    ResetControlInfo();
 
     ComPtr<IMFAttributes> attributes;
     HRESULT hr = MFCreateAttributes(&attributes, 1);
@@ -362,6 +662,7 @@ void App::InspectSelectedDevice()
 {
     m_capabilities.clear();
     ListView_DeleteAllItems(m_capabilityList);
+    ResetControlInfo();
 
     const DeviceInfo* device = SelectedDevice();
     if (device == nullptr)
@@ -380,6 +681,7 @@ void App::InspectSelectedDevice()
     }
 
     PopulateCapabilities();
+    RefreshSelectedDeviceControls();
 
     const size_t stillCount = static_cast<size_t>(std::count_if(m_capabilities.begin(), m_capabilities.end(), [](const CapabilityInfo& capability)
     {
@@ -393,6 +695,109 @@ void App::InspectSelectedDevice()
         summary << L"; still-image entries: " << stillCount;
     }
     AppendLog(summary.str());
+}
+
+void App::RefreshSelectedDeviceControls()
+{
+    const DeviceInfo* device = SelectedDevice();
+    if (device == nullptr)
+    {
+        ResetControlInfo();
+        return;
+    }
+
+    DeviceControlInfo controls;
+    const HRESULT hr = ReadDeviceControls(*device, &controls);
+    if (FAILED(hr))
+    {
+        ResetControlInfo();
+        AppendLog(L"Failed to load camera controls: " + HrToString(hr));
+        return;
+    }
+
+    m_controls = std::move(controls);
+    UpdateControlPanel();
+
+    std::wstringstream summary;
+    summary << L"Controls loaded:"
+            << L" brightness=" << (m_controls.brightness.available ? L"yes" : L"no")
+            << L", exposure=" << (m_controls.exposure.available ? L"yes" : L"no")
+            << L", vendor-raw=" << (m_controls.vendor.available ? L"yes" : L"no");
+    AppendLog(summary.str());
+}
+
+void App::ApplySelectedDeviceControls()
+{
+    const DeviceInfo* device = SelectedDevice();
+    if (device == nullptr)
+    {
+        AppendLog(L"No camera is selected.");
+        return;
+    }
+
+    const bool setBrightness = m_controls.brightness.available;
+    const bool setExposure = m_controls.exposure.available;
+    const bool setVendor = m_controls.vendor.available;
+
+    if (!setBrightness && !setExposure && !setVendor)
+    {
+        AppendLog(L"No writable controls were detected for this camera.");
+        return;
+    }
+
+    DeviceControlInfo desired = m_controls;
+
+    if (setBrightness)
+    {
+        if (!TryReadEditLong(m_brightnessEdit, &desired.brightness.currentValue))
+        {
+            AppendLog(L"Brightness expects an integer value.");
+            return;
+        }
+        desired.brightness.isAuto = false;
+    }
+
+    if (setExposure)
+    {
+        if (desired.exposure.supportsAuto && SendMessageW(m_exposureAuto, BM_GETCHECK, 0, 0) == BST_CHECKED)
+        {
+            desired.exposure.isAuto = true;
+
+            long value = desired.exposure.currentValue;
+            if (TryReadEditLong(m_exposureEdit, &value))
+            {
+                desired.exposure.currentValue = value;
+            }
+        }
+        else
+        {
+            if (!TryReadEditLong(m_exposureEdit, &desired.exposure.currentValue))
+            {
+                AppendLog(L"Exposure expects an integer value.");
+                return;
+            }
+            desired.exposure.isAuto = false;
+        }
+    }
+
+    if (setVendor)
+    {
+        if (!TryReadEditLong(m_vendorEdit, &desired.vendor.currentValue))
+        {
+            AppendLog(L"Vendor control expects an integer value.");
+            return;
+        }
+    }
+
+    const HRESULT hr = ApplyDeviceControls(*device, desired, setBrightness, setExposure, setVendor);
+    if (FAILED(hr))
+    {
+        AppendLog(L"Applying camera controls failed: " + HrToString(hr));
+        return;
+    }
+
+    AppendLog(L"Camera controls updated.");
+    RefreshSelectedDeviceControls();
 }
 
 void App::CaptureStill()
@@ -474,6 +879,14 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
 
         case IDC_CAPTURE_BUTTON:
             CaptureStill();
+            return 0;
+
+        case IDC_CONTROLS_REFRESH_BUTTON:
+            RefreshSelectedDeviceControls();
+            return 0;
+
+        case IDC_CONTROLS_APPLY_BUTTON:
+            ApplySelectedDeviceControls();
             return 0;
 
         case IDC_DEVICE_COMBO:

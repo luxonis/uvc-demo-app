@@ -18,7 +18,10 @@ inline constexpr wchar_t kWindowTitle[] = L"Media Foundation Still Capture Teste
 inline constexpr int kMargin = 10;
 inline constexpr int kControlHeight = 28;
 inline constexpr int kButtonWidth = 92;
+inline constexpr int kWideButtonWidth = 120;
 inline constexpr int kLogHeight = 180;
+inline constexpr int kControlPanelRows = 3;
+inline constexpr int kControlPanelRowGap = 6;
 
 inline constexpr int IDC_DEVICE_COMBO = 1001;
 inline constexpr int IDC_REFRESH_BUTTON = 1002;
@@ -26,6 +29,18 @@ inline constexpr int IDC_INSPECT_BUTTON = 1003;
 inline constexpr int IDC_CAPTURE_BUTTON = 1004;
 inline constexpr int IDC_CAPABILITY_LIST = 1005;
 inline constexpr int IDC_LOG_EDIT = 1006;
+inline constexpr int IDC_CONTROLS_REFRESH_BUTTON = 1007;
+inline constexpr int IDC_CONTROLS_APPLY_BUTTON = 1008;
+inline constexpr int IDC_BRIGHTNESS_LABEL = 1009;
+inline constexpr int IDC_BRIGHTNESS_EDIT = 1010;
+inline constexpr int IDC_BRIGHTNESS_INFO = 1011;
+inline constexpr int IDC_EXPOSURE_LABEL = 1012;
+inline constexpr int IDC_EXPOSURE_EDIT = 1013;
+inline constexpr int IDC_EXPOSURE_AUTO = 1014;
+inline constexpr int IDC_EXPOSURE_INFO = 1015;
+inline constexpr int IDC_VENDOR_LABEL = 1016;
+inline constexpr int IDC_VENDOR_EDIT = 1017;
+inline constexpr int IDC_VENDOR_INFO = 1018;
 
 struct DeviceInfo
 {
@@ -48,6 +63,39 @@ struct CapabilityInfo
     UINT32 frameRateNumerator = 0;
     UINT32 frameRateDenominator = 1;
     std::wstring streamName;
+};
+
+struct NumericControlInfo
+{
+    bool available = false;
+    bool supportsAuto = false;
+    bool isAuto = false;
+    long minimum = 0;
+    long maximum = 0;
+    long step = 0;
+    long defaultValue = 0;
+    long currentValue = 0;
+    HRESULT status = E_NOTIMPL;
+};
+
+struct VendorControlInfo
+{
+    bool available = false;
+    DWORD nodeId = 0;
+    GUID propertySet = GUID_NULL;
+    ULONG propertyId = 0;
+    long currentValue = 0;
+    ULONG valueSize = 1;
+    HRESULT status = E_NOTIMPL;
+    std::wstring nodeName;
+    std::wstring nodeTypeText;
+};
+
+struct DeviceControlInfo
+{
+    NumericControlInfo brightness;
+    NumericControlInfo exposure;
+    VendorControlInfo vendor;
 };
 
 std::wstring HrToString(HRESULT hr);
@@ -85,11 +133,16 @@ private:
     void InspectSelectedDevice();
     void PopulateCapabilities();
     void CaptureStill();
+    void RefreshSelectedDeviceControls();
+    void ApplySelectedDeviceControls();
     void AppendLog(const std::wstring& line);
+    void ResetControlInfo();
+    void UpdateControlPanel();
 
     const DeviceInfo* SelectedDevice() const;
     const CapabilityInfo* SelectedCapability() const;
     const CapabilityInfo* PreferredCapability() const;
+    bool TryReadEditLong(HWND edit, long* value) const;
 
     HRESULT EnumerateCapabilities(const DeviceInfo& device, std::vector<CapabilityInfo>* capabilities);
     HRESULT CaptureToFile(const DeviceInfo& device, const CapabilityInfo& capability, std::filesystem::path* outputPath);
@@ -99,6 +152,12 @@ private:
     HRESULT CaptureStillWithCaptureEngine(const DeviceInfo& device,
                                           const CapabilityInfo& capability,
                                           std::filesystem::path* outputPath);
+    HRESULT ReadDeviceControls(const DeviceInfo& device, DeviceControlInfo* controls);
+    HRESULT ApplyDeviceControls(const DeviceInfo& device,
+                                const DeviceControlInfo& controls,
+                                bool setBrightness,
+                                bool setExposure,
+                                bool setVendor);
 
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
@@ -108,10 +167,23 @@ private:
     HWND m_refreshButton = nullptr;
     HWND m_inspectButton = nullptr;
     HWND m_captureButton = nullptr;
+    HWND m_controlsRefreshButton = nullptr;
+    HWND m_controlsApplyButton = nullptr;
+    HWND m_brightnessLabel = nullptr;
+    HWND m_brightnessEdit = nullptr;
+    HWND m_brightnessInfo = nullptr;
+    HWND m_exposureLabel = nullptr;
+    HWND m_exposureEdit = nullptr;
+    HWND m_exposureAuto = nullptr;
+    HWND m_exposureInfo = nullptr;
+    HWND m_vendorLabel = nullptr;
+    HWND m_vendorEdit = nullptr;
+    HWND m_vendorInfo = nullptr;
     HWND m_capabilityList = nullptr;
     HWND m_logEdit = nullptr;
 
     std::vector<DeviceInfo> m_devices;
     std::vector<CapabilityInfo> m_capabilities;
+    DeviceControlInfo m_controls;
 };
 } // namespace stillcapture

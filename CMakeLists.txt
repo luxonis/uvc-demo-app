@@ -5,6 +5,7 @@ project(StillCaptureApp LANGUAGES CXX)
 add_executable(StillCaptureApp WIN32
     src/app_ui.cpp
     src/app_utils.cpp
+    src/camera_controls.cpp
     src/main.cpp
 )
 
