@@ -8,6 +8,7 @@ Small native Win32 test app for exploring a webcam's Media Foundation still-imag
 - Inspects streams and native media types exposed by the selected camera.
 - Highlights whether a stream is marked as a still-image/photo stream.
 - Attempts to capture a single frame to disk, preferring a dedicated still-image stream when one exists.
+- Opens a live preview window for a preview/capture UVC stream.
 
 ## Current limitation
 
@@ -42,4 +43,3 @@ Captured files are written to a `captures` folder next to the executable.
 - The app uses Media Foundation APIs directly.
 - It requests `RGB32` from the source reader when possible so captured frames can be written as `.bmp`.
 - If the active stream stays encoded as JPEG/MJPG, the app writes the raw buffer as `.jpg`.
-

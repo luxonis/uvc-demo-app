@@ -19,10 +19,11 @@ target_compile_definitions(StillCaptureApp PRIVATE
 )
 
 target_link_libraries(StillCaptureApp PRIVATE
-    comctl32
-    mf
-    mfplat
-    mfreadwrite
-    mfuuid
+  comctl32
+  evr
+  mf
+  mfplat
+  mfreadwrite
+  mfuuid
     ole32
 )

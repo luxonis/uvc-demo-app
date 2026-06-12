@@ -1,8 +1,11 @@
 #include "app.h"
 
 #include <mfapi.h>
+#include <ks.h>
+#include <ksmedia.h>
 
 #include <algorithm>
+#include <limits>
 #include <cwchar>
 #include <sstream>
 
@@ -10,6 +13,8 @@ namespace stillcapture
 {
 namespace
 {
+inline constexpr wchar_t kPreviewWindowClassName[] = L"StillCapturePreviewWindow";
+
 HMENU ControlIdMenu(int id)
 {
     return reinterpret_cast<HMENU>(static_cast<INT_PTR>(id));
@@ -21,6 +26,50 @@ void SetControlText(HWND control, const std::wstring& text)
     {
         SetWindowTextW(control, text.c_str());
     }
+}
+
+long ClampNumericControlValue(const NumericControlInfo& control, long value)
+{
+    value = std::clamp(value, control.minimum, control.maximum);
+    if (control.step > 1)
+    {
+        const long offset = value - control.minimum;
+        value = control.minimum + ((offset / control.step) * control.step);
+    }
+    return value;
+}
+
+bool TryParseInt32Text(HWND edit, int32_t* value)
+{
+    if (edit == nullptr || value == nullptr)
+    {
+        return false;
+    }
+
+    const int length = GetWindowTextLengthW(edit);
+    if (length <= 0)
+    {
+        return false;
+    }
+
+    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
+    GetWindowTextW(edit, text.data(), length + 1);
+
+    wchar_t* end = nullptr;
+    const long long parsed = _wcstoi64(text.c_str(), &end, 0);
+    if (end == text.c_str() || (end != nullptr && *end != L'\0'))
+    {
+        return false;
+    }
+
+    if (parsed < static_cast<long long>(std::numeric_limits<int32_t>::min()) ||
+        parsed > static_cast<long long>(std::numeric_limits<int32_t>::max()))
+    {
+        return false;
+    }
+
+    *value = static_cast<int32_t>(parsed);
+    return true;
 }
 
 std::wstring FormatNumericControlInfo(const NumericControlInfo& control)
@@ -52,7 +101,7 @@ std::wstring FormatVendorControlInfo(const VendorControlInfo& control)
     }
 
     std::wstringstream stream;
-    stream << L"raw u" << (control.valueSize * 8) << L"=" << control.currentValue
+    stream << L"raw i" << (control.valueSize * 8) << L"=" << control.currentValue
            << L", node=" << control.nodeId
            << L", selector=" << control.propertyId;
 
@@ -83,9 +132,22 @@ bool App::RegisterWindowClass(HINSTANCE instance)
     return RegisterClassExW(&windowClass) != 0;
 }
 
+bool App::RegisterPreviewWindowClass(HINSTANCE instance)
+{
+    WNDCLASSEXW windowClass = {};
+    windowClass.cbSize = sizeof(windowClass);
+    windowClass.lpfnWndProc = PreviewWindowProc;
+    windowClass.hInstance = instance;
+    windowClass.lpszClassName = kPreviewWindowClassName;
+    windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
+    windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
+    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(GetStockObject(BLACK_BRUSH));
+    return RegisterClassExW(&windowClass) != 0;
+}
+
 bool App::Create(HINSTANCE instance)
 {
-    if (!RegisterWindowClass(instance))
+    if (!RegisterWindowClass(instance) || !RegisterPreviewWindowClass(instance))
     {
         return false;
     }
@@ -171,6 +233,19 @@ void App::CreateChildControls()
                                       ControlIdMenu(IDC_CAPTURE_BUTTON),
                                       nullptr,
                                       nullptr);
+
+    m_liveStreamButton = CreateWindowExW(0,
+                                         WC_BUTTONW,
+                                         L"Live Stream",
+                                         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+                                         0,
+                                         0,
+                                         0,
+                                         0,
+                                         m_window,
+                                         ControlIdMenu(IDC_LIVE_STREAM_BUTTON),
+                                         nullptr,
+                                         nullptr);
 
     m_controlsRefreshButton = CreateWindowExW(0,
                                               WC_BUTTONW,
@@ -362,15 +437,17 @@ void App::CreateChildControls()
 void App::LayoutControls(int width, int height)
 {
     const int topRowY = kMargin;
-    const int comboWidth = std::max(320, width - ((kMargin * 2) + (kButtonWidth * 3) + (kMargin * 3)));
+    const int comboWidth = std::max(240, width - ((kMargin * 2) + (kButtonWidth * 4) + (kMargin * 4)));
     const int buttonX1 = kMargin + comboWidth + kMargin;
     const int buttonX2 = buttonX1 + kButtonWidth + kMargin;
     const int buttonX3 = buttonX2 + kButtonWidth + kMargin;
+    const int buttonX4 = buttonX3 + kButtonWidth + kMargin;
 
     MoveWindow(m_deviceCombo, kMargin, topRowY, comboWidth, 220, TRUE);
     MoveWindow(m_refreshButton, buttonX1, topRowY, kButtonWidth, kControlHeight, TRUE);
     MoveWindow(m_inspectButton, buttonX2, topRowY, kButtonWidth, kControlHeight, TRUE);
     MoveWindow(m_captureButton, buttonX3, topRowY, kButtonWidth, kControlHeight, TRUE);
+    MoveWindow(m_liveStreamButton, buttonX4, topRowY, kButtonWidth, kControlHeight, TRUE);
 
     const int controlsTop = topRowY + kControlHeight + kMargin;
     const int labelWidth = 82;
@@ -474,6 +551,7 @@ void App::UpdateControlPanel()
 
     EnableWindow(m_controlsRefreshButton, hasDevice);
     EnableWindow(m_controlsApplyButton, hasDevice);
+    EnableWindow(m_liveStreamButton, hasDevice);
     EnableWindow(m_brightnessEdit, m_controls.brightness.available);
     EnableWindow(m_exposureEdit, m_controls.exposure.available);
     EnableWindow(m_exposureAuto, m_controls.exposure.available && m_controls.exposure.supportsAuto);
@@ -519,6 +597,44 @@ const CapabilityInfo* App::PreferredCapability() const
     return m_capabilities.empty() ? nullptr : &m_capabilities.front();
 }
 
+const CapabilityInfo* App::PreferredPreviewCapability() const
+{
+    auto isPreviewable = [](const CapabilityInfo& capability)
+    {
+        return capability.majorType == MFMediaType_Video && !capability.isStillImageStream;
+    };
+
+    if (const CapabilityInfo* selected = SelectedCapability(); selected != nullptr && isPreviewable(*selected))
+    {
+        return selected;
+    }
+
+    const auto previewIt = std::find_if(m_capabilities.begin(), m_capabilities.end(), [](const CapabilityInfo& capability)
+    {
+        return capability.majorType == MFMediaType_Video &&
+               !capability.isStillImageStream &&
+               capability.streamCategory == PINNAME_VIDEO_PREVIEW;
+    });
+    if (previewIt != m_capabilities.end())
+    {
+        return &(*previewIt);
+    }
+
+    const auto captureIt = std::find_if(m_capabilities.begin(), m_capabilities.end(), [](const CapabilityInfo& capability)
+    {
+        return capability.majorType == MFMediaType_Video &&
+               !capability.isStillImageStream &&
+               capability.streamCategory == PINNAME_VIDEO_CAPTURE;
+    });
+    if (captureIt != m_capabilities.end())
+    {
+        return &(*captureIt);
+    }
+
+    const auto videoIt = std::find_if(m_capabilities.begin(), m_capabilities.end(), isPreviewable);
+    return videoIt == m_capabilities.end() ? nullptr : &(*videoIt);
+}
+
 bool App::TryReadEditLong(HWND edit, long* value) const
 {
     if (edit == nullptr || value == nullptr)
@@ -526,18 +642,14 @@ bool App::TryReadEditLong(HWND edit, long* value) const
         return false;
     }
 
-    const int length = GetWindowTextLengthW(edit);
-    if (length <= 0)
+    int32_t parsed = 0;
+    if (!TryParseInt32Text(edit, &parsed))
     {
         return false;
     }
 
-    std::wstring text(static_cast<size_t>(length) + 1, L'\0');
-    GetWindowTextW(edit, text.data(), length + 1);
-
-    wchar_t* end = nullptr;
-    const long parsed = wcstol(text.c_str(), &end, 0);
-    if (end == text.c_str() || (end != nullptr && *end != L'\0'))
+    if (parsed < static_cast<int32_t>(std::numeric_limits<long>::min()) ||
+        parsed > static_cast<int32_t>(std::numeric_limits<long>::max()))
     {
         return false;
     }
@@ -546,8 +658,14 @@ bool App::TryReadEditLong(HWND edit, long* value) const
     return true;
 }
 
+bool App::TryReadEditInt32(HWND edit, int32_t* value) const
+{
+    return TryParseInt32Text(edit, value);
+}
+
 void App::RefreshDevices()
 {
+    CloseLiveStream();
     m_devices.clear();
     m_capabilities.clear();
     SendMessageW(m_deviceCombo, CB_RESETCONTENT, 0, 0);
@@ -735,11 +853,7 @@ void App::ApplySelectedDeviceControls()
         return;
     }
 
-    const bool setBrightness = m_controls.brightness.available;
-    const bool setExposure = m_controls.exposure.available;
-    const bool setVendor = m_controls.vendor.available;
-
-    if (!setBrightness && !setExposure && !setVendor)
+    if (!m_controls.brightness.available && !m_controls.exposure.available && !m_controls.vendor.available)
     {
         AppendLog(L"No writable controls were detected for this camera.");
         return;
@@ -747,7 +861,7 @@ void App::ApplySelectedDeviceControls()
 
     DeviceControlInfo desired = m_controls;
 
-    if (setBrightness)
+    if (m_controls.brightness.available)
     {
         if (!TryReadEditLong(m_brightnessEdit, &desired.brightness.currentValue))
         {
@@ -757,7 +871,7 @@ void App::ApplySelectedDeviceControls()
         desired.brightness.isAuto = false;
     }
 
-    if (setExposure)
+    if (m_controls.exposure.available)
     {
         if (desired.exposure.supportsAuto && SendMessageW(m_exposureAuto, BM_GETCHECK, 0, 0) == BST_CHECKED)
         {
@@ -777,16 +891,49 @@ void App::ApplySelectedDeviceControls()
                 return;
             }
             desired.exposure.isAuto = false;
+
+            if (m_controls.exposure.supportsAuto &&
+                m_controls.exposure.isAuto &&
+                desired.exposure.currentValue == m_controls.exposure.currentValue)
+            {
+                // When leaving auto mode, reuse a stable manual value instead of the
+                // camera's transient auto-selected reading.
+                desired.exposure.currentValue = ClampNumericControlValue(m_controls.exposure,
+                                                                         m_controls.exposure.defaultValue);
+            }
+            else
+            {
+                desired.exposure.currentValue = ClampNumericControlValue(m_controls.exposure,
+                                                                         desired.exposure.currentValue);
+            }
         }
     }
 
-    if (setVendor)
+    if (m_controls.vendor.available)
     {
-        if (!TryReadEditLong(m_vendorEdit, &desired.vendor.currentValue))
+        if (!TryReadEditInt32(m_vendorEdit, &desired.vendor.currentValue))
         {
             AppendLog(L"Vendor control expects an integer value.");
             return;
         }
+    }
+
+    const bool setBrightness =
+        m_controls.brightness.available &&
+        desired.brightness.currentValue != m_controls.brightness.currentValue;
+    const bool setExposure =
+        m_controls.exposure.available &&
+        (!desired.exposure.isAuto ||
+         desired.exposure.currentValue != m_controls.exposure.currentValue ||
+         desired.exposure.isAuto != m_controls.exposure.isAuto);
+    const bool setVendor =
+        m_controls.vendor.available &&
+        desired.vendor.currentValue != m_controls.vendor.currentValue;
+
+    if (!setBrightness && !setExposure && !setVendor)
+    {
+        AppendLog(L"No control changes to apply.");
+        return;
     }
 
     const HRESULT hr = ApplyDeviceControls(*device, desired, setBrightness, setExposure, setVendor);
@@ -830,6 +977,40 @@ void App::CaptureStill()
     }
 
     AppendLog(L"Capture saved to: " + outputPath.wstring());
+}
+
+LRESULT CALLBACK App::PreviewWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    if (message == WM_NCCREATE)
+    {
+        const auto* createStruct = reinterpret_cast<CREATESTRUCTW*>(lParam);
+        auto* app = reinterpret_cast<App*>(createStruct->lpCreateParams);
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(app));
+        return TRUE;
+    }
+
+    auto* app = reinterpret_cast<App*>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    if (app != nullptr)
+    {
+        return app->HandlePreviewWindowMessage(hwnd, message, wParam, lParam);
+    }
+
+    return DefWindowProcW(hwnd, message, wParam, lParam);
+}
+
+LRESULT App::HandlePreviewWindowMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
+{
+    switch (message)
+    {
+    case WM_CLOSE:
+        CloseLiveStream();
+        return 0;
+
+    case WM_ERASEBKGND:
+        return 1;
+    }
+
+    return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
 LRESULT CALLBACK App::WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam)
@@ -881,6 +1062,10 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
             CaptureStill();
             return 0;
 
+        case IDC_LIVE_STREAM_BUTTON:
+            ToggleLiveStream();
+            return 0;
+
         case IDC_CONTROLS_REFRESH_BUTTON:
             RefreshSelectedDeviceControls();
             return 0;
@@ -892,6 +1077,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
         case IDC_DEVICE_COMBO:
             if (HIWORD(wParam) == CBN_SELCHANGE)
             {
+                CloseLiveStream();
                 InspectSelectedDevice();
             }
             return 0;
@@ -899,6 +1085,7 @@ LRESULT App::HandleMessage(UINT message, WPARAM wParam, LPARAM lParam)
         break;
 
     case WM_DESTROY:
+        CloseLiveStream();
         PostQuitMessage(0);
         return 0;
     }

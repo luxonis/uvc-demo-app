@@ -2,7 +2,9 @@
 
 #include <windows.h>
 #include <commctrl.h>
+#include <mfcaptureengine.h>
 #include <mfidl.h>
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -41,6 +43,7 @@ inline constexpr int IDC_EXPOSURE_INFO = 1015;
 inline constexpr int IDC_VENDOR_LABEL = 1016;
 inline constexpr int IDC_VENDOR_EDIT = 1017;
 inline constexpr int IDC_VENDOR_INFO = 1018;
+inline constexpr int IDC_LIVE_STREAM_BUTTON = 1019;
 
 struct DeviceInfo
 {
@@ -84,8 +87,8 @@ struct VendorControlInfo
     DWORD nodeId = 0;
     GUID propertySet = GUID_NULL;
     ULONG propertyId = 0;
-    long currentValue = 0;
-    ULONG valueSize = 1;
+    int32_t currentValue = 0;
+    ULONG valueSize = sizeof(int32_t);
     HRESULT status = E_NOTIMPL;
     std::wstring nodeName;
     std::wstring nodeTypeText;
@@ -126,6 +129,7 @@ public:
 
 private:
     bool RegisterWindowClass(HINSTANCE instance);
+    bool RegisterPreviewWindowClass(HINSTANCE instance);
     void CreateChildControls();
     void LayoutControls(int width, int height);
     void InitializeListViewColumns();
@@ -133,6 +137,8 @@ private:
     void InspectSelectedDevice();
     void PopulateCapabilities();
     void CaptureStill();
+    void ToggleLiveStream();
+    void CloseLiveStream();
     void RefreshSelectedDeviceControls();
     void ApplySelectedDeviceControls();
     void AppendLog(const std::wstring& line);
@@ -142,10 +148,13 @@ private:
     const DeviceInfo* SelectedDevice() const;
     const CapabilityInfo* SelectedCapability() const;
     const CapabilityInfo* PreferredCapability() const;
+    const CapabilityInfo* PreferredPreviewCapability() const;
     bool TryReadEditLong(HWND edit, long* value) const;
+    bool TryReadEditInt32(HWND edit, int32_t* value) const;
 
     HRESULT EnumerateCapabilities(const DeviceInfo& device, std::vector<CapabilityInfo>* capabilities);
     HRESULT CaptureToFile(const DeviceInfo& device, const CapabilityInfo& capability, std::filesystem::path* outputPath);
+    HRESULT StartLivePreview(const DeviceInfo& device, const CapabilityInfo& capability);
     HRESULT TryCaptureSample(IMFMediaSource* source,
                              const CapabilityInfo& capability,
                              std::filesystem::path* outputPath);
@@ -160,13 +169,16 @@ private:
                                 bool setVendor);
 
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK PreviewWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
+    LRESULT HandlePreviewWindowMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
 
     HWND m_window = nullptr;
     HWND m_deviceCombo = nullptr;
     HWND m_refreshButton = nullptr;
     HWND m_inspectButton = nullptr;
     HWND m_captureButton = nullptr;
+    HWND m_liveStreamButton = nullptr;
     HWND m_controlsRefreshButton = nullptr;
     HWND m_controlsApplyButton = nullptr;
     HWND m_brightnessLabel = nullptr;
@@ -181,9 +193,12 @@ private:
     HWND m_vendorInfo = nullptr;
     HWND m_capabilityList = nullptr;
     HWND m_logEdit = nullptr;
+    HWND m_previewWindow = nullptr;
 
     std::vector<DeviceInfo> m_devices;
     std::vector<CapabilityInfo> m_capabilities;
     DeviceControlInfo m_controls;
+    ComPtr<IMFCaptureEngine> m_previewEngine;
+    ComPtr<IMFCaptureEngineOnEventCallback> m_previewCallback;
 };
 } // namespace stillcapture

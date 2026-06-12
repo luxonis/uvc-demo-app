@@ -21,6 +21,17 @@
 
 namespace stillcapture
 {
+namespace
+{
+inline constexpr wchar_t kPreviewWindowClassName[] = L"StillCapturePreviewWindow";
+
+std::wstring DescribeCapability(const CapabilityInfo& capability)
+{
+    return StreamCategoryToString(capability.streamCategory, capability.isStillImageStream) +
+           L" / " + SubtypeToString(capability.subtype) +
+           L" / " + FormatResolution(capability.width, capability.height);
+}
+} // namespace
 
 std::wstring GetAllocatedMfString(IMFAttributes* attributes, REFGUID key)
 {
@@ -218,7 +229,9 @@ public:
     CaptureEngineCallback()
         : m_initializedEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
           m_preparedEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
-          m_photoEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
+          m_photoEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
+          m_previewStartedEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr)),
+          m_previewStoppedEvent(CreateEventW(nullptr, TRUE, FALSE, nullptr))
     {
     }
 
@@ -236,11 +249,23 @@ public:
         {
             CloseHandle(m_photoEvent);
         }
+        if (m_previewStartedEvent != nullptr)
+        {
+            CloseHandle(m_previewStartedEvent);
+        }
+        if (m_previewStoppedEvent != nullptr)
+        {
+            CloseHandle(m_previewStoppedEvent);
+        }
     }
 
     bool IsUsable() const
     {
-        return m_initializedEvent != nullptr && m_preparedEvent != nullptr && m_photoEvent != nullptr;
+        return m_initializedEvent != nullptr &&
+               m_preparedEvent != nullptr &&
+               m_photoEvent != nullptr &&
+               m_previewStartedEvent != nullptr &&
+               m_previewStoppedEvent != nullptr;
     }
 
     HRESULT WaitForInitialize(DWORD timeoutMs)
@@ -256,6 +281,16 @@ public:
     HRESULT WaitForPhoto(DWORD timeoutMs)
     {
         return WaitForEvent(m_photoEvent, &m_photoStatus, timeoutMs);
+    }
+
+    HRESULT WaitForPreviewStart(DWORD timeoutMs)
+    {
+        return WaitForEvent(m_previewStartedEvent, &m_previewStartedStatus, timeoutMs);
+    }
+
+    HRESULT WaitForPreviewStop(DWORD timeoutMs)
+    {
+        return WaitForEvent(m_previewStoppedEvent, &m_previewStoppedStatus, timeoutMs);
     }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID riid, void** object) override
@@ -317,21 +352,50 @@ public:
             m_initializeStatus = status;
             SetEvent(m_initializedEvent);
         }
+        else if (eventGuid == MF_CAPTURE_ENGINE_PREVIEW_STARTED)
+        {
+            m_previewStartedStatus = status;
+            SetEvent(m_previewStartedEvent);
+        }
+        else if (eventGuid == MF_CAPTURE_ENGINE_PREVIEW_STOPPED)
+        {
+            m_previewStoppedStatus = status;
+            SetEvent(m_previewStoppedEvent);
+        }
         else if (eventGuid == MF_CAPTURE_SINK_PREPARED)
         {
             m_prepareStatus = status;
             SetEvent(m_preparedEvent);
         }
-        else if (eventGuid == MF_CAPTURE_ENGINE_PHOTO_TAKEN || eventGuid == MF_CAPTURE_ENGINE_ERROR)
+        else if (eventGuid == MF_CAPTURE_ENGINE_PHOTO_TAKEN)
         {
             m_photoStatus = status;
             SetEvent(m_photoEvent);
+        }
+        else if (eventGuid == MF_CAPTURE_ENGINE_ERROR)
+        {
+            SignalAll(status);
         }
 
         return S_OK;
     }
 
 private:
+    void SignalAll(HRESULT status)
+    {
+        m_initializeStatus = status;
+        m_prepareStatus = status;
+        m_photoStatus = status;
+        m_previewStartedStatus = status;
+        m_previewStoppedStatus = status;
+
+        SetEvent(m_initializedEvent);
+        SetEvent(m_preparedEvent);
+        SetEvent(m_photoEvent);
+        SetEvent(m_previewStartedEvent);
+        SetEvent(m_previewStoppedEvent);
+    }
+
     HRESULT WaitForEvent(HANDLE handle, HRESULT* status, DWORD timeoutMs)
     {
         if (handle == nullptr || status == nullptr)
@@ -355,9 +419,13 @@ private:
     HANDLE m_initializedEvent = nullptr;
     HANDLE m_preparedEvent = nullptr;
     HANDLE m_photoEvent = nullptr;
+    HANDLE m_previewStartedEvent = nullptr;
+    HANDLE m_previewStoppedEvent = nullptr;
     HRESULT m_initializeStatus = E_PENDING;
     HRESULT m_prepareStatus = E_PENDING;
     HRESULT m_photoStatus = E_PENDING;
+    HRESULT m_previewStartedStatus = E_PENDING;
+    HRESULT m_previewStoppedStatus = E_PENDING;
 };
 
 class PhotoSampleCallback final : public IMFCaptureEngineOnSampleCallback
@@ -780,6 +848,293 @@ HRESULT App::CaptureToFile(const DeviceInfo& device, const CapabilityInfo& capab
     hr = TryCaptureSample(source.Get(), capability, outputPath);
     SafeShutdownActivatedSource(device.activate.Get(), source.Get());
     return hr;
+}
+
+void App::ToggleLiveStream()
+{
+    if (m_previewEngine)
+    {
+        CloseLiveStream();
+        return;
+    }
+
+    const DeviceInfo* device = SelectedDevice();
+    if (device == nullptr)
+    {
+        AppendLog(L"No camera is selected.");
+        return;
+    }
+
+    const CapabilityInfo* capability = PreferredPreviewCapability();
+    if (capability == nullptr)
+    {
+        AppendLog(L"No previewable video stream is available. Try Inspect first.");
+        return;
+    }
+
+    const std::wstring description = DescribeCapability(*capability);
+    AppendLog(L"Opening live stream from stream " + std::to_wstring(capability->streamIndex) + L", media type " +
+              std::to_wstring(capability->mediaTypeIndex) + L" (" + description + L")...");
+
+    const HINSTANCE instance = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(m_window, GWLP_HINSTANCE));
+    std::wstring title = L"Live Stream - " + device->friendlyName;
+    m_previewWindow = CreateWindowExW(0,
+                                      kPreviewWindowClassName,
+                                      title.c_str(),
+                                      WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
+                                      CW_USEDEFAULT,
+                                      CW_USEDEFAULT,
+                                      960,
+                                      720,
+                                      m_window,
+                                      nullptr,
+                                      instance,
+                                      this);
+    if (m_previewWindow == nullptr)
+    {
+        AppendLog(L"Failed to create the live-stream window.");
+        return;
+    }
+
+    ShowWindow(m_previewWindow, SW_SHOWNORMAL);
+    UpdateWindow(m_previewWindow);
+
+    const HRESULT hr = StartLivePreview(*device, *capability);
+    if (FAILED(hr))
+    {
+        AppendLog(L"Live stream failed to start: " + HrToString(hr));
+        if (m_previewWindow != nullptr)
+        {
+            DestroyWindow(m_previewWindow);
+            m_previewWindow = nullptr;
+        }
+        return;
+    }
+
+    if (m_liveStreamButton != nullptr)
+    {
+        SetWindowTextW(m_liveStreamButton, L"Stop Stream");
+    }
+    AppendLog(L"Live stream started.");
+}
+
+void App::CloseLiveStream()
+{
+    if (!m_previewEngine && m_previewWindow == nullptr)
+    {
+        return;
+    }
+
+    if (m_previewEngine)
+    {
+        const HRESULT hr = m_previewEngine->StopPreview();
+        if (FAILED(hr))
+        {
+            AppendLog(L"Stopping the live stream reported: " + HrToString(hr));
+        }
+        else if (auto* callbackRaw = static_cast<CaptureEngineCallback*>(m_previewCallback.Get()))
+        {
+            const HRESULT waitHr = callbackRaw->WaitForPreviewStop(5000);
+            if (FAILED(waitHr) && waitHr != HRESULT_FROM_WIN32(WAIT_TIMEOUT))
+            {
+                AppendLog(L"Waiting for preview shutdown reported: " + HrToString(waitHr));
+            }
+        }
+    }
+
+    m_previewEngine.Reset();
+    m_previewCallback.Reset();
+
+    if (m_previewWindow != nullptr)
+    {
+        const HWND previewWindow = m_previewWindow;
+        m_previewWindow = nullptr;
+        DestroyWindow(previewWindow);
+    }
+
+    if (m_liveStreamButton != nullptr)
+    {
+        SetWindowTextW(m_liveStreamButton, L"Live Stream");
+    }
+}
+
+HRESULT App::StartLivePreview(const DeviceInfo& device, const CapabilityInfo& capability)
+{
+    if (m_previewWindow == nullptr)
+    {
+        return E_HANDLE;
+    }
+
+    auto* callbackRaw = new (std::nothrow) CaptureEngineCallback();
+    if (callbackRaw == nullptr)
+    {
+        return E_OUTOFMEMORY;
+    }
+
+    ComPtr<IMFCaptureEngineOnEventCallback> callback;
+    callback.Attach(callbackRaw);
+    if (!callbackRaw->IsUsable())
+    {
+        return E_HANDLE;
+    }
+
+    ComPtr<IMFCaptureEngineClassFactory> factory;
+    HRESULT hr = CoCreateInstance(CLSID_MFCaptureEngineClassFactory,
+                                  nullptr,
+                                  CLSCTX_INPROC_SERVER,
+                                  IID_PPV_ARGS(&factory));
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    ComPtr<IMFCaptureEngine> engine;
+    hr = factory->CreateInstance(CLSID_MFCaptureEngine, IID_PPV_ARGS(&engine));
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    ComPtr<IMFAttributes> attributes;
+    hr = MFCreateAttributes(&attributes, 2);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = attributes->SetUINT32(MF_CAPTURE_ENGINE_USE_VIDEO_DEVICE_ONLY, TRUE);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = engine->Initialize(callback.Get(), attributes.Get(), nullptr, device.activate.Get());
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = callbackRaw->WaitForInitialize(10000);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    ComPtr<IMFCaptureSource> captureSource;
+    hr = engine->GetSource(&captureSource);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    const DWORD sourceStreamIndex = capability.streamIndex;
+
+    ComPtr<IMFMediaType> previewMediaType;
+    ComPtr<IMFMediaType> firstPreviewMediaType;
+    for (DWORD mediaTypeIndex = 0;; ++mediaTypeIndex)
+    {
+        ComPtr<IMFMediaType> candidateType;
+        hr = captureSource->GetAvailableDeviceMediaType(sourceStreamIndex, mediaTypeIndex, &candidateType);
+        if (hr == MF_E_NO_MORE_TYPES)
+        {
+            break;
+        }
+        if (FAILED(hr))
+        {
+            return hr;
+        }
+
+        if (!firstPreviewMediaType)
+        {
+            firstPreviewMediaType = candidateType;
+        }
+
+        if (MediaTypeMatchesCapability(candidateType.Get(), capability))
+        {
+            previewMediaType = candidateType;
+            break;
+        }
+    }
+
+    if (!previewMediaType)
+    {
+        previewMediaType = firstPreviewMediaType;
+    }
+    if (!previewMediaType)
+    {
+        return MF_E_NO_MORE_TYPES;
+    }
+
+    hr = captureSource->SetCurrentDeviceMediaType(sourceStreamIndex, previewMediaType.Get());
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    ComPtr<IMFMediaType> currentPreviewMediaType;
+    hr = captureSource->GetCurrentDeviceMediaType(sourceStreamIndex, &currentPreviewMediaType);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    ComPtr<IMFCaptureSink> captureSink;
+    hr = engine->GetSink(MF_CAPTURE_ENGINE_SINK_TYPE_PREVIEW, &captureSink);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    ComPtr<IMFCapturePreviewSink> previewSink;
+    hr = captureSink.As(&previewSink);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    previewSink->RemoveAllStreams();
+
+    hr = previewSink->SetRenderHandle(m_previewWindow);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    DWORD sinkStreamIndex = 0;
+    hr = previewSink->AddStream(sourceStreamIndex, currentPreviewMediaType.Get(), nullptr, &sinkStreamIndex);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = previewSink->Prepare();
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = callbackRaw->WaitForPrepare(10000);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = engine->StartPreview();
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    hr = callbackRaw->WaitForPreviewStart(10000);
+    if (FAILED(hr))
+    {
+        engine->StopPreview();
+        return hr;
+    }
+
+    m_previewEngine = engine;
+    m_previewCallback = callback;
+    return S_OK;
 }
 
 HRESULT App::CaptureStillWithCaptureEngine(const DeviceInfo& device,

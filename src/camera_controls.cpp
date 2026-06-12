@@ -8,6 +8,7 @@
 #include <vidcap.h>
 
 #include <array>
+#include <cstdint>
 #include <cstring>
 #include <vector>
 
@@ -91,14 +92,19 @@ HRESULT OpenDeviceControlInterfaces(const DeviceInfo& device, DeviceControlInter
     return S_OK;
 }
 
-void CloseDeviceControlInterfaces(const DeviceInfo& device, DeviceControlInterfaces* interfaces)
+void CloseDeviceControlInterfaces(const DeviceInfo& device,
+                                  DeviceControlInterfaces* interfaces,
+                                  bool shutdownSource)
 {
     if (interfaces == nullptr)
     {
         return;
     }
 
-    ShutdownActivatedSource(device.activate.Get(), interfaces->source.Get());
+    if (shutdownSource)
+    {
+        ShutdownActivatedSource(device.activate.Get(), interfaces->source.Get());
+    }
     *interfaces = {};
 }
 
@@ -235,7 +241,7 @@ HRESULT TryReadVendorValue(IKsControl* ksControl,
                            REFGUID propertySet,
                            ULONG propertyId,
                            ULONG valueSize,
-                           long* value)
+                           int32_t* value)
 {
     if (ksControl == nullptr || value == nullptr)
     {
@@ -254,7 +260,7 @@ HRESULT TryReadVendorValue(IKsControl* ksControl,
     property.NodeId = nodeId;
 
     ULONG bytesReturned = 0;
-    unsigned long rawValue = 0;
+    int32_t rawValue = 0;
     const HRESULT hr = ksControl->KsProperty(reinterpret_cast<PKSPROPERTY>(&property),
                                              sizeof(property),
                                              &rawValue,
@@ -270,21 +276,7 @@ HRESULT TryReadVendorValue(IKsControl* ksControl,
         return E_FAIL;
     }
 
-    switch (valueSize)
-    {
-    case 1:
-        *value = static_cast<long>(static_cast<BYTE>(rawValue & 0xFF));
-        break;
-    case 2:
-        *value = static_cast<long>(static_cast<unsigned short>(rawValue & 0xFFFF));
-        break;
-    case 4:
-        *value = static_cast<long>(rawValue);
-        break;
-    default:
-        return E_INVALIDARG;
-    }
-
+    *value = rawValue;
     return S_OK;
 }
 
@@ -347,7 +339,7 @@ HRESULT WriteVendorValue(IKsControl* ksControl,
                          REFGUID propertySet,
                          ULONG propertyId,
                          ULONG valueSize,
-                         long value)
+                         int32_t value)
 {
     if (ksControl == nullptr)
     {
@@ -365,17 +357,10 @@ HRESULT WriteVendorValue(IKsControl* ksControl,
     property.Property.Flags = KSPROPERTY_TYPE_SET | KSPROPERTY_TYPE_TOPOLOGY;
     property.NodeId = nodeId;
 
-    unsigned long rawValue = 0;
+    int32_t rawValue = value;
     switch (valueSize)
     {
-    case 1:
-        rawValue = static_cast<unsigned long>(static_cast<BYTE>(value & 0xFF));
-        break;
-    case 2:
-        rawValue = static_cast<unsigned long>(static_cast<unsigned short>(value & 0xFFFF));
-        break;
     case 4:
-        rawValue = static_cast<unsigned long>(value);
         break;
     default:
         return E_INVALIDARG;
@@ -504,12 +489,12 @@ HRESULT ReadVendorControl(IKsTopologyInfo* topology, VendorControlInfo* info)
             const ULONG maxPropertyId = discoveredControlCount != 0 ? discoveredControlCount : 1UL;
             for (ULONG propertyId = 1; propertyId <= maxPropertyId; ++propertyId)
             {
-                long currentValue = 0;
+                int32_t currentValue = 0;
                 hr = TryReadVendorValue(ksControl.Get(),
                                         nodeId,
                                         propertySet,
                                         propertyId,
-                                        1,
+                                        sizeof(currentValue),
                                         &currentValue);
                 if (FAILED(hr))
                 {
@@ -522,7 +507,7 @@ HRESULT ReadVendorControl(IKsTopologyInfo* topology, VendorControlInfo* info)
                 info->propertySet = propertySet;
                 info->propertyId = propertyId;
                 info->currentValue = currentValue;
-                info->valueSize = 1;
+                info->valueSize = sizeof(currentValue);
                 info->status = S_OK;
                 info->nodeTypeText = GuidToString(nodeType);
                 info->nodeName = nodeName;
@@ -560,7 +545,8 @@ HRESULT App::ReadDeviceControls(const DeviceInfo& device, DeviceControlInfo* con
                                                  &controls->exposure);
     const HRESULT vendorHr = ReadVendorControl(interfaces.topology.Get(), &controls->vendor);
 
-    CloseDeviceControlInterfaces(device, &interfaces);
+    // Shutting down the activated source while preview is running tears down the live stream.
+    CloseDeviceControlInterfaces(device, &interfaces, m_previewEngine == nullptr);
 
     if (FAILED(brightnessHr))
     {
@@ -591,11 +577,13 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
         return hr;
     }
 
+    const bool shutdownSource = (m_previewEngine == nullptr);
+
     if (setBrightness)
     {
         if (interfaces.videoProcAmp == nullptr)
         {
-            CloseDeviceControlInterfaces(device, &interfaces);
+            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
             return E_NOINTERFACE;
         }
 
@@ -604,7 +592,7 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
                                           VideoProcAmp_Flags_Manual);
         if (FAILED(hr))
         {
-            CloseDeviceControlInterfaces(device, &interfaces);
+            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
             return hr;
         }
     }
@@ -613,7 +601,7 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
     {
         if (interfaces.cameraControl == nullptr)
         {
-            CloseDeviceControlInterfaces(device, &interfaces);
+            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
             return E_NOINTERFACE;
         }
 
@@ -622,7 +610,7 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
                                            controls.exposure.isAuto ? CameraControl_Flags_Auto : CameraControl_Flags_Manual);
         if (FAILED(hr))
         {
-            CloseDeviceControlInterfaces(device, &interfaces);
+            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
             return hr;
         }
     }
@@ -631,7 +619,7 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
     {
         if (interfaces.topology == nullptr)
         {
-            CloseDeviceControlInterfaces(device, &interfaces);
+            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
             return E_NOINTERFACE;
         }
 
@@ -641,7 +629,7 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
                                                      reinterpret_cast<void**>(ksControl.GetAddressOf()));
         if (FAILED(hr))
         {
-            CloseDeviceControlInterfaces(device, &interfaces);
+            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
             return hr;
         }
 
@@ -653,12 +641,12 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
                               controls.vendor.currentValue);
         if (FAILED(hr))
         {
-            CloseDeviceControlInterfaces(device, &interfaces);
+            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
             return hr;
         }
     }
 
-    CloseDeviceControlInterfaces(device, &interfaces);
+    CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
     return S_OK;
 }
 } // namespace stillcapture
