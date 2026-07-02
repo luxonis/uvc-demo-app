@@ -8,6 +8,7 @@
 #include <vidcap.h>
 
 #include <array>
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
 #include <vector>
@@ -260,10 +261,10 @@ HRESULT TryReadVendorValue(IKsControl* ksControl,
     property.NodeId = nodeId;
 
     ULONG bytesReturned = 0;
-    int32_t rawValue = 0;
+    std::array<BYTE, sizeof(int32_t)> rawBytes = {};
     const HRESULT hr = ksControl->KsProperty(reinterpret_cast<PKSPROPERTY>(&property),
                                              sizeof(property),
-                                             &rawValue,
+                                             rawBytes.data(),
                                              valueSize,
                                              &bytesReturned);
     if (FAILED(hr))
@@ -276,8 +277,21 @@ HRESULT TryReadVendorValue(IKsControl* ksControl,
         return E_FAIL;
     }
 
-    *value = rawValue;
-    return S_OK;
+    switch (valueSize)
+    {
+    case 1:
+        *value = static_cast<int32_t>(rawBytes[0]);
+        return S_OK;
+    case 4:
+    {
+        int32_t rawValue = 0;
+        std::memcpy(&rawValue, rawBytes.data(), sizeof(rawValue));
+        *value = rawValue;
+        return S_OK;
+    }
+    default:
+        return E_INVALIDARG;
+    }
 }
 
 HRESULT TryReadExtensionUnitInfo(IKsControl* ksControl,
@@ -360,6 +374,16 @@ HRESULT WriteVendorValue(IKsControl* ksControl,
     int32_t rawValue = value;
     switch (valueSize)
     {
+    case 1:
+    {
+        uint8_t rawByte = static_cast<uint8_t>(std::clamp(value, 0, 255));
+        ULONG bytesReturned = 0;
+        return ksControl->KsProperty(reinterpret_cast<PKSPROPERTY>(&property),
+                                     sizeof(property),
+                                     &rawByte,
+                                     valueSize,
+                                     &bytesReturned);
+    }
     case 4:
         break;
     default:
@@ -392,7 +416,28 @@ void AddCandidateGuid(std::vector<GUID>* guids, REFGUID candidate)
     guids->push_back(candidate);
 }
 
-HRESULT ReadVendorControl(IKsTopologyInfo* topology, VendorControlInfo* info)
+ULONG VendorValueSizeForPropertyId(ULONG propertyId)
+{
+    if (propertyId == 2 || propertyId == 4)
+    {
+        return sizeof(uint8_t);
+    }
+
+    return sizeof(int32_t);
+}
+
+struct VendorExtensionUnitInfo
+{
+    bool found = false;
+    DWORD nodeId = 0;
+    GUID propertySet = GUID_NULL;
+    BYTE controlCount = 0;
+    HRESULT status = HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+    std::wstring nodeName;
+    std::wstring nodeTypeText;
+};
+
+HRESULT FindVendorExtensionUnit(IKsTopologyInfo* topology, VendorExtensionUnitInfo* info)
 {
     if (info == nullptr)
     {
@@ -486,7 +531,8 @@ HRESULT ReadVendorControl(IKsTopologyInfo* topology, VendorControlInfo* info)
 
         for (const GUID& propertySet : propertySets)
         {
-            const ULONG maxPropertyId = discoveredControlCount != 0 ? discoveredControlCount : 1UL;
+            const ULONG maxPropertyId = std::max<ULONG>(static_cast<ULONG>(kVendorControlCount),
+                                                        discoveredControlCount != 0 ? static_cast<ULONG>(discoveredControlCount) : 1UL);
             for (ULONG propertyId = 1; propertyId <= maxPropertyId; ++propertyId)
             {
                 int32_t currentValue = 0;
@@ -502,12 +548,10 @@ HRESULT ReadVendorControl(IKsTopologyInfo* topology, VendorControlInfo* info)
                     continue;
                 }
 
-                info->available = true;
+                info->found = true;
                 info->nodeId = nodeId;
                 info->propertySet = propertySet;
-                info->propertyId = propertyId;
-                info->currentValue = currentValue;
-                info->valueSize = sizeof(currentValue);
+                info->controlCount = discoveredControlCount;
                 info->status = S_OK;
                 info->nodeTypeText = GuidToString(nodeType);
                 info->nodeName = nodeName;
@@ -517,6 +561,86 @@ HRESULT ReadVendorControl(IKsTopologyInfo* topology, VendorControlInfo* info)
     }
 
     info->status = lastFailure;
+    return S_OK;
+}
+
+HRESULT ReadVendorControls(IKsTopologyInfo* topology,
+                           std::array<VendorControlInfo, kVendorControlCount>* infos)
+{
+    if (infos == nullptr)
+    {
+        return E_POINTER;
+    }
+
+    *infos = {};
+
+    VendorExtensionUnitInfo extensionInfo;
+    HRESULT hr = FindVendorExtensionUnit(topology, &extensionInfo);
+    if (FAILED(hr))
+    {
+        return hr;
+    }
+
+    if (!extensionInfo.found)
+    {
+        for (size_t i = 0; i < infos->size(); ++i)
+        {
+            VendorControlInfo& info = (*infos)[i];
+            info.propertyId = static_cast<ULONG>(i + 1);
+            info.valueSize = VendorValueSizeForPropertyId(info.propertyId);
+            info.status = extensionInfo.status;
+        }
+        return S_OK;
+    }
+
+    ComPtr<IKsControl> ksControl;
+    hr = topology->CreateNodeInstance(extensionInfo.nodeId,
+                                      __uuidof(IKsControl),
+                                      reinterpret_cast<void**>(ksControl.GetAddressOf()));
+    if (FAILED(hr))
+    {
+        for (size_t i = 0; i < infos->size(); ++i)
+        {
+            VendorControlInfo& info = (*infos)[i];
+            info.nodeId = extensionInfo.nodeId;
+            info.propertySet = extensionInfo.propertySet;
+            info.propertyId = static_cast<ULONG>(i + 1);
+            info.valueSize = VendorValueSizeForPropertyId(info.propertyId);
+            info.status = hr;
+            info.nodeName = extensionInfo.nodeName;
+            info.nodeTypeText = extensionInfo.nodeTypeText;
+        }
+        return S_OK;
+    }
+
+    for (size_t i = 0; i < infos->size(); ++i)
+    {
+        VendorControlInfo& info = (*infos)[i];
+        info.nodeId = extensionInfo.nodeId;
+        info.propertySet = extensionInfo.propertySet;
+        info.propertyId = static_cast<ULONG>(i + 1);
+        info.valueSize = VendorValueSizeForPropertyId(info.propertyId);
+        info.nodeName = extensionInfo.nodeName;
+        info.nodeTypeText = extensionInfo.nodeTypeText;
+
+        int32_t currentValue = 0;
+        hr = TryReadVendorValue(ksControl.Get(),
+                                extensionInfo.nodeId,
+                                extensionInfo.propertySet,
+                                info.propertyId,
+                                info.valueSize,
+                                &currentValue);
+        if (FAILED(hr))
+        {
+            info.status = hr;
+            continue;
+        }
+
+        info.available = true;
+        info.currentValue = currentValue;
+        info.status = S_OK;
+    }
+
     return S_OK;
 }
 } // namespace
@@ -543,7 +667,7 @@ HRESULT App::ReadDeviceControls(const DeviceInfo& device, DeviceControlInfo* con
     const HRESULT exposureHr = ReadCameraControl(interfaces.cameraControl.Get(),
                                                  CameraControl_Exposure,
                                                  &controls->exposure);
-    const HRESULT vendorHr = ReadVendorControl(interfaces.topology.Get(), &controls->vendor);
+    const HRESULT vendorHr = ReadVendorControls(interfaces.topology.Get(), &controls->vendorControls);
 
     // Shutting down the activated source while preview is running tears down the live stream.
     CloseDeviceControlInterfaces(device, &interfaces, m_previewEngine == nullptr);
@@ -568,7 +692,7 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
                                  const DeviceControlInfo& controls,
                                  bool setBrightness,
                                  bool setExposure,
-                                 bool setVendor)
+                                 const std::array<bool, kVendorControlCount>& setVendorControls)
 {
     DeviceControlInterfaces interfaces;
     HRESULT hr = OpenDeviceControlInterfaces(device, &interfaces);
@@ -615,30 +739,52 @@ HRESULT App::ApplyDeviceControls(const DeviceInfo& device,
         }
     }
 
-    if (setVendor)
+    ComPtr<IKsControl> vendorKsControl;
+    DWORD vendorNodeId = 0;
+    bool vendorNodeOpen = false;
+
+    for (size_t i = 0; i < setVendorControls.size(); ++i)
     {
+        if (!setVendorControls[i])
+        {
+            continue;
+        }
+
+        const VendorControlInfo& vendor = controls.vendorControls[i];
+        if (!vendor.available)
+        {
+            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
+            return HRESULT_FROM_WIN32(ERROR_NOT_FOUND);
+        }
+
         if (interfaces.topology == nullptr)
         {
             CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
             return E_NOINTERFACE;
         }
 
-        ComPtr<IKsControl> ksControl;
-        hr = interfaces.topology->CreateNodeInstance(controls.vendor.nodeId,
-                                                     __uuidof(IKsControl),
-                                                     reinterpret_cast<void**>(ksControl.GetAddressOf()));
-        if (FAILED(hr))
+        if (!vendorNodeOpen || vendor.nodeId != vendorNodeId)
         {
-            CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
-            return hr;
+            vendorKsControl.Reset();
+            hr = interfaces.topology->CreateNodeInstance(vendor.nodeId,
+                                                         __uuidof(IKsControl),
+                                                         reinterpret_cast<void**>(vendorKsControl.GetAddressOf()));
+            if (FAILED(hr))
+            {
+                CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);
+                return hr;
+            }
+
+            vendorNodeId = vendor.nodeId;
+            vendorNodeOpen = true;
         }
 
-        hr = WriteVendorValue(ksControl.Get(),
-                              controls.vendor.nodeId,
-                              controls.vendor.propertySet,
-                              controls.vendor.propertyId,
-                              controls.vendor.valueSize,
-                              controls.vendor.currentValue);
+        hr = WriteVendorValue(vendorKsControl.Get(),
+                              vendor.nodeId,
+                              vendor.propertySet,
+                              vendor.propertyId,
+                              vendor.valueSize,
+                              vendor.currentValue);
         if (FAILED(hr))
         {
             CloseDeviceControlInterfaces(device, &interfaces, shutdownSource);

@@ -5,6 +5,7 @@
 #include <mfcaptureengine.h>
 #include <mfidl.h>
 #include <cstdint>
+#include <array>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -22,8 +23,7 @@ inline constexpr int kControlHeight = 28;
 inline constexpr int kButtonWidth = 92;
 inline constexpr int kWideButtonWidth = 120;
 inline constexpr int kLogHeight = 180;
-inline constexpr int kControlPanelRows = 3;
-inline constexpr int kControlPanelRowGap = 6;
+inline constexpr size_t kVendorControlCount = 4;
 
 inline constexpr int IDC_DEVICE_COMBO = 1001;
 inline constexpr int IDC_REFRESH_BUTTON = 1002;
@@ -31,19 +31,35 @@ inline constexpr int IDC_INSPECT_BUTTON = 1003;
 inline constexpr int IDC_CAPTURE_BUTTON = 1004;
 inline constexpr int IDC_CAPABILITY_LIST = 1005;
 inline constexpr int IDC_LOG_EDIT = 1006;
-inline constexpr int IDC_CONTROLS_REFRESH_BUTTON = 1007;
-inline constexpr int IDC_CONTROLS_APPLY_BUTTON = 1008;
-inline constexpr int IDC_BRIGHTNESS_LABEL = 1009;
-inline constexpr int IDC_BRIGHTNESS_EDIT = 1010;
-inline constexpr int IDC_BRIGHTNESS_INFO = 1011;
-inline constexpr int IDC_EXPOSURE_LABEL = 1012;
-inline constexpr int IDC_EXPOSURE_EDIT = 1013;
-inline constexpr int IDC_EXPOSURE_AUTO = 1014;
-inline constexpr int IDC_EXPOSURE_INFO = 1015;
-inline constexpr int IDC_VENDOR_LABEL = 1016;
-inline constexpr int IDC_VENDOR_EDIT = 1017;
-inline constexpr int IDC_VENDOR_INFO = 1018;
-inline constexpr int IDC_LIVE_STREAM_BUTTON = 1019;
+inline constexpr int IDC_CAMERA_CONTROLS_BUTTON = 1007;
+inline constexpr int IDC_LIVE_STREAM_BUTTON = 1008;
+
+inline constexpr int IDC_CONTROLS_DEVICE_LABEL = 1101;
+inline constexpr int IDC_CONTROLS_REFRESH_BUTTON = 1102;
+inline constexpr int IDC_BRIGHTNESS_LABEL = 1103;
+inline constexpr int IDC_BRIGHTNESS_SLIDER = 1104;
+inline constexpr int IDC_BRIGHTNESS_VALUE = 1105;
+inline constexpr int IDC_BRIGHTNESS_INFO = 1106;
+inline constexpr int IDC_EXPOSURE_LABEL = 1107;
+inline constexpr int IDC_EXPOSURE_EDIT = 1108;
+inline constexpr int IDC_EXPOSURE_AUTO = 1109;
+inline constexpr int IDC_EXPOSURE_INFO = 1110;
+inline constexpr int IDC_VENDOR1_LABEL = 1111;
+inline constexpr int IDC_VENDOR1_SLIDER = 1112;
+inline constexpr int IDC_VENDOR1_VALUE = 1113;
+inline constexpr int IDC_VENDOR1_INFO = 1114;
+inline constexpr int IDC_VENDOR2_LABEL = 1115;
+inline constexpr int IDC_VENDOR2_SLIDER = 1116;
+inline constexpr int IDC_VENDOR2_VALUE = 1117;
+inline constexpr int IDC_VENDOR2_INFO = 1118;
+inline constexpr int IDC_VENDOR3_LABEL = 1119;
+inline constexpr int IDC_VENDOR3_SLIDER = 1120;
+inline constexpr int IDC_VENDOR3_VALUE = 1121;
+inline constexpr int IDC_VENDOR3_INFO = 1122;
+inline constexpr int IDC_VENDOR4_LABEL = 1123;
+inline constexpr int IDC_VENDOR4_SLIDER = 1124;
+inline constexpr int IDC_VENDOR4_VALUE = 1125;
+inline constexpr int IDC_VENDOR4_INFO = 1126;
 
 struct DeviceInfo
 {
@@ -98,7 +114,7 @@ struct DeviceControlInfo
 {
     NumericControlInfo brightness;
     NumericControlInfo exposure;
-    VendorControlInfo vendor;
+    std::array<VendorControlInfo, kVendorControlCount> vendorControls;
 };
 
 std::wstring HrToString(HRESULT hr);
@@ -130,8 +146,12 @@ public:
 private:
     bool RegisterWindowClass(HINSTANCE instance);
     bool RegisterPreviewWindowClass(HINSTANCE instance);
+    bool RegisterControlsWindowClass(HINSTANCE instance);
     void CreateChildControls();
     void LayoutControls(int width, int height);
+    void CreateControlsWindow();
+    void CreateControlsWindowChildren(HWND hwnd);
+    void LayoutControlsWindow(HWND hwnd, int width, int height);
     void InitializeListViewColumns();
     void RefreshDevices();
     void InspectSelectedDevice();
@@ -139,18 +159,26 @@ private:
     void CaptureStill();
     void ToggleLiveStream();
     void CloseLiveStream();
+    void OpenControlsWindow();
     void RefreshSelectedDeviceControls();
-    void ApplySelectedDeviceControls();
     void AppendLog(const std::wstring& line);
     void ResetControlInfo();
     void UpdateControlPanel();
+    void UpdateControlsWindow();
+    bool ApplyControlChanges(const DeviceControlInfo& desired,
+                             bool setBrightness,
+                             bool setExposure,
+                             const std::array<bool, kVendorControlCount>& setVendorControls,
+                             const wchar_t* successLogLine);
+    bool ApplyBrightnessSliderChange();
+    bool ApplyExposureControlChange();
+    bool ApplyVendorSliderChange(size_t vendorIndex);
 
     const DeviceInfo* SelectedDevice() const;
     const CapabilityInfo* SelectedCapability() const;
     const CapabilityInfo* PreferredCapability() const;
     const CapabilityInfo* PreferredPreviewCapability() const;
     bool TryReadEditLong(HWND edit, long* value) const;
-    bool TryReadEditInt32(HWND edit, int32_t* value) const;
 
     HRESULT EnumerateCapabilities(const DeviceInfo& device, std::vector<CapabilityInfo>* capabilities);
     HRESULT CaptureToFile(const DeviceInfo& device, const CapabilityInfo& capability, std::filesystem::path* outputPath);
@@ -166,12 +194,14 @@ private:
                                 const DeviceControlInfo& controls,
                                 bool setBrightness,
                                 bool setExposure,
-                                bool setVendor);
+                                const std::array<bool, kVendorControlCount>& setVendorControls);
 
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK PreviewWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK ControlsWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT HandlePreviewWindowMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+    LRESULT HandleControlsWindowMessage(UINT message, WPARAM wParam, LPARAM lParam);
 
     HWND m_window = nullptr;
     HWND m_deviceCombo = nullptr;
@@ -179,21 +209,26 @@ private:
     HWND m_inspectButton = nullptr;
     HWND m_captureButton = nullptr;
     HWND m_liveStreamButton = nullptr;
+    HWND m_cameraControlsButton = nullptr;
+    HWND m_controlsWindow = nullptr;
+    HWND m_controlsDeviceLabel = nullptr;
     HWND m_controlsRefreshButton = nullptr;
-    HWND m_controlsApplyButton = nullptr;
     HWND m_brightnessLabel = nullptr;
-    HWND m_brightnessEdit = nullptr;
+    HWND m_brightnessSlider = nullptr;
+    HWND m_brightnessValue = nullptr;
     HWND m_brightnessInfo = nullptr;
     HWND m_exposureLabel = nullptr;
     HWND m_exposureEdit = nullptr;
     HWND m_exposureAuto = nullptr;
     HWND m_exposureInfo = nullptr;
-    HWND m_vendorLabel = nullptr;
-    HWND m_vendorEdit = nullptr;
-    HWND m_vendorInfo = nullptr;
+    std::array<HWND, kVendorControlCount> m_vendorLabels = {};
+    std::array<HWND, kVendorControlCount> m_vendorSliders = {};
+    std::array<HWND, kVendorControlCount> m_vendorValues = {};
+    std::array<HWND, kVendorControlCount> m_vendorInfos = {};
     HWND m_capabilityList = nullptr;
     HWND m_logEdit = nullptr;
     HWND m_previewWindow = nullptr;
+    bool m_updatingControlsWindow = false;
 
     std::vector<DeviceInfo> m_devices;
     std::vector<CapabilityInfo> m_capabilities;
