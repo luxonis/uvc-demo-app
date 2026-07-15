@@ -171,8 +171,11 @@ private:
                              const std::array<bool, kVendorControlCount>& setVendorControls,
                              const wchar_t* successLogLine);
     bool ApplyBrightnessSliderChange();
+    bool ApplyBrightnessEditChange();
     bool ApplyExposureControlChange();
     bool ApplyVendorSliderChange(size_t vendorIndex);
+    bool ApplyVendorEditChange(size_t vendorIndex);
+    bool ApplyControlsEditCommit(int controlId);
 
     const DeviceInfo* SelectedDevice() const;
     const CapabilityInfo* SelectedCapability() const;
@@ -199,6 +202,12 @@ private:
     static LRESULT CALLBACK WindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK PreviewWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     static LRESULT CALLBACK ControlsWindowProc(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
+    static LRESULT CALLBACK ControlsEditSubclassProc(HWND hwnd,
+                                                     UINT message,
+                                                     WPARAM wParam,
+                                                     LPARAM lParam,
+                                                     UINT_PTR subclassId,
+                                                     DWORD_PTR refData);
     LRESULT HandleMessage(UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT HandlePreviewWindowMessage(HWND hwnd, UINT message, WPARAM wParam, LPARAM lParam);
     LRESULT HandleControlsWindowMessage(UINT message, WPARAM wParam, LPARAM lParam);

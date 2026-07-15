@@ -22,14 +22,13 @@ struct VendorSliderSpec
     const wchar_t* label;
     int32_t minimum;
     int32_t maximum;
-    const wchar_t* unitSuffix;
 };
 
 constexpr std::array<VendorSliderSpec, kVendorControlCount> kVendorSliderSpecs = {{
-    {L"Max ISO", 50, 6000, L""},
-    {L"LED brightness", 0, 100, L"%"},
-    {L"LED temperature", 1000, 9000, L" K"},
-    {L"LED ramp", 0, 10, L""},
+    {L"Max ISO", 50, 6000},
+    {L"LED brightness (%)", 0, 100},
+    {L"LED temperature (K)", 1000, 9000},
+    {L"LED ramp", 0, 10},
 }};
 
 constexpr std::array<int, kVendorControlCount> kVendorLabelIds = {
@@ -131,14 +130,13 @@ std::wstring FormatNumericControlInfo(const NumericControlInfo& control)
     }
 
     std::wstringstream stream;
-    stream << L"current=" << control.currentValue
-           << L", range=[" << control.minimum << L", " << control.maximum << L"]"
-           << L", step=" << control.step
-           << L", default=" << control.defaultValue;
+    stream << control.minimum << L" to " << control.maximum
+           << L", step " << control.step
+           << L", def " << control.defaultValue;
 
     if (control.supportsAuto)
     {
-        stream << L", mode=" << (control.isAuto ? L"auto" : L"manual");
+        stream << (control.isAuto ? L", auto" : L", manual");
     }
 
     return stream.str();
@@ -152,18 +150,17 @@ std::wstring FormatVendorControlInfo(const VendorControlInfo& control)
     }
 
     std::wstringstream stream;
-    stream << L"raw i" << (control.valueSize * 8) << L"=" << control.currentValue
-           << L", node=" << control.nodeId
-           << L", selector=" << control.propertyId;
-
     if (!control.nodeName.empty())
     {
-        stream << L", name=" << control.nodeName;
+        stream << control.nodeName << L", sel " << control.propertyId;
     }
-
-    if (!control.nodeTypeText.empty())
+    else if (!control.nodeTypeText.empty())
     {
-        stream << L", type=" << control.nodeTypeText;
+        stream << control.nodeTypeText << L", sel " << control.propertyId;
+    }
+    else
+    {
+        stream << L"sel " << control.propertyId;
     }
 
     return stream.str();
@@ -171,9 +168,9 @@ std::wstring FormatVendorControlInfo(const VendorControlInfo& control)
 
 std::wstring FormatVendorValueLabel(size_t vendorIndex, int32_t value)
 {
-    const VendorSliderSpec& spec = kVendorSliderSpecs[vendorIndex];
+    (void)vendorIndex;
     std::wstringstream stream;
-    stream << value << spec.unitSuffix;
+    stream << value;
     return stream.str();
 }
 
@@ -229,7 +226,7 @@ bool App::RegisterControlsWindowClass(HINSTANCE instance)
     windowClass.lpszClassName = kControlsWindowClassName;
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_3DFACE + 1);
     return RegisterClassExW(&windowClass) != 0;
 }
 
@@ -453,6 +450,14 @@ void App::CreateControlsWindow()
 
 void App::CreateControlsWindowChildren(HWND hwnd)
 {
+    auto subclassEdit = [this](HWND edit, UINT_PTR subclassId)
+    {
+        if (edit != nullptr)
+        {
+            SetWindowSubclass(edit, ControlsEditSubclassProc, subclassId, reinterpret_cast<DWORD_PTR>(this));
+        }
+    };
+
     m_controlsDeviceLabel = CreateWindowExW(0,
                                             WC_STATICW,
                                             L"No camera selected",
@@ -505,10 +510,10 @@ void App::CreateControlsWindowChildren(HWND hwnd)
                                          nullptr,
                                          nullptr);
 
-    m_brightnessValue = CreateWindowExW(0,
-                                        WC_STATICW,
+    m_brightnessValue = CreateWindowExW(WS_EX_CLIENTEDGE,
+                                        WC_EDITW,
                                         L"",
-                                        WS_CHILD | WS_VISIBLE | SS_RIGHT,
+                                        WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
                                         0,
                                         0,
                                         0,
@@ -556,6 +561,7 @@ void App::CreateControlsWindowChildren(HWND hwnd)
                                      ControlIdMenu(IDC_EXPOSURE_EDIT),
                                      nullptr,
                                      nullptr);
+    subclassEdit(m_exposureEdit, IDC_EXPOSURE_EDIT);
 
     m_exposureAuto = CreateWindowExW(0,
                                      WC_BUTTONW,
@@ -611,10 +617,10 @@ void App::CreateControlsWindowChildren(HWND hwnd)
                                              nullptr,
                                              nullptr);
 
-        m_vendorValues[i] = CreateWindowExW(0,
-                                            WC_STATICW,
+        m_vendorValues[i] = CreateWindowExW(WS_EX_CLIENTEDGE,
+                                            WC_EDITW,
                                             L"",
-                                            WS_CHILD | WS_VISIBLE | SS_RIGHT,
+                                            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
                                             0,
                                             0,
                                             0,
@@ -636,7 +642,11 @@ void App::CreateControlsWindowChildren(HWND hwnd)
                                            ControlIdMenu(kVendorInfoIds[i]),
                                            nullptr,
                                            nullptr);
+
+        subclassEdit(m_vendorValues[i], kVendorValueIds[i]);
     }
+
+    subclassEdit(m_brightnessValue, IDC_BRIGHTNESS_VALUE);
 
     UpdateControlsWindow();
 }
@@ -653,7 +663,7 @@ void App::LayoutControlsWindow(HWND hwnd, int width, int height)
     MoveWindow(m_controlsRefreshButton, width - kMargin - 150, kMargin, 150, kControlHeight, TRUE);
 
     const int labelWidth = 130;
-    const int valueWidth = 90;
+    const int valueWidth = 84;
     const int sliderX = kMargin + labelWidth + kMargin;
     const int sliderWidth = std::max(200, width - sliderX - valueWidth - (kMargin * 2));
     const int infoHeight = 18;
@@ -663,7 +673,7 @@ void App::LayoutControlsWindow(HWND hwnd, int width, int height)
 
     MoveWindow(m_brightnessLabel, kMargin, y + 5, labelWidth, kControlHeight, TRUE);
     MoveWindow(m_brightnessSlider, sliderX, y, sliderWidth, kControlHeight, TRUE);
-    MoveWindow(m_brightnessValue, sliderX + sliderWidth + kMargin, y + 5, valueWidth - kMargin, kControlHeight, TRUE);
+    MoveWindow(m_brightnessValue, sliderX + sliderWidth + kMargin, y, valueWidth, kControlHeight, TRUE);
     y += kControlHeight;
     MoveWindow(m_brightnessInfo, sliderX, y, width - sliderX - kMargin, infoHeight, TRUE);
     y += infoHeight + rowGap;
@@ -681,7 +691,7 @@ void App::LayoutControlsWindow(HWND hwnd, int width, int height)
     {
         MoveWindow(m_vendorLabels[i], kMargin, y + 5, labelWidth, kControlHeight, TRUE);
         MoveWindow(m_vendorSliders[i], sliderX, y, sliderWidth, kControlHeight, TRUE);
-        MoveWindow(m_vendorValues[i], sliderX + sliderWidth + kMargin, y + 5, valueWidth - kMargin, kControlHeight, TRUE);
+        MoveWindow(m_vendorValues[i], sliderX + sliderWidth + kMargin, y, valueWidth, kControlHeight, TRUE);
         y += kControlHeight;
         MoveWindow(m_vendorInfos[i], sliderX, y, width - sliderX - kMargin, infoHeight, TRUE);
         y += infoHeight + rowGap;
@@ -794,11 +804,13 @@ void App::UpdateControlsWindow()
 
     EnableWindow(m_controlsRefreshButton, hasDevice);
     EnableWindow(m_brightnessSlider, m_controls.brightness.available);
+    EnableWindow(m_brightnessValue, m_controls.brightness.available);
     EnableWindow(m_exposureEdit, m_controls.exposure.available);
     EnableWindow(m_exposureAuto, m_controls.exposure.available && m_controls.exposure.supportsAuto);
     for (size_t i = 0; i < kVendorControlCount; ++i)
     {
         EnableWindow(m_vendorSliders[i], m_controls.vendorControls[i].available);
+        EnableWindow(m_vendorValues[i], m_controls.vendorControls[i].available);
     }
 
     m_updatingControlsWindow = false;
@@ -1153,6 +1165,33 @@ bool App::ApplyBrightnessSliderChange()
     return ApplyControlChanges(desired, true, false, setVendorControls, nullptr);
 }
 
+bool App::ApplyBrightnessEditChange()
+{
+    if (!m_controls.brightness.available)
+    {
+        return false;
+    }
+
+    DeviceControlInfo desired = m_controls;
+    if (!TryReadEditLong(m_brightnessValue, &desired.brightness.currentValue))
+    {
+        AppendLog(L"Brightness expects an integer value.");
+        UpdateControlsWindow();
+        return false;
+    }
+
+    desired.brightness.currentValue = ClampNumericControlValue(m_controls.brightness, desired.brightness.currentValue);
+    desired.brightness.isAuto = false;
+    if (desired.brightness.currentValue == m_controls.brightness.currentValue)
+    {
+        UpdateControlsWindow();
+        return true;
+    }
+
+    const std::array<bool, kVendorControlCount> setVendorControls = {};
+    return ApplyControlChanges(desired, true, false, setVendorControls, L"Brightness updated.");
+}
+
 bool App::ApplyExposureControlChange()
 {
     if (!m_controls.exposure.available)
@@ -1226,6 +1265,57 @@ bool App::ApplyVendorSliderChange(size_t vendorIndex)
     std::array<bool, kVendorControlCount> setVendorControls = {};
     setVendorControls[vendorIndex] = true;
     return ApplyControlChanges(desired, false, false, setVendorControls, nullptr);
+}
+
+bool App::ApplyVendorEditChange(size_t vendorIndex)
+{
+    if (vendorIndex >= kVendorControlCount || !m_controls.vendorControls[vendorIndex].available)
+    {
+        return false;
+    }
+
+    DeviceControlInfo desired = m_controls;
+    if (!TryParseInt32Text(m_vendorValues[vendorIndex], &desired.vendorControls[vendorIndex].currentValue))
+    {
+        AppendLog(std::wstring(kVendorSliderSpecs[vendorIndex].label) + L" expects an integer value.");
+        UpdateControlsWindow();
+        return false;
+    }
+
+    desired.vendorControls[vendorIndex].currentValue = ClampVendorControlValue(
+        vendorIndex,
+        desired.vendorControls[vendorIndex].currentValue);
+    if (desired.vendorControls[vendorIndex].currentValue == m_controls.vendorControls[vendorIndex].currentValue)
+    {
+        UpdateControlsWindow();
+        return true;
+    }
+
+    std::array<bool, kVendorControlCount> setVendorControls = {};
+    setVendorControls[vendorIndex] = true;
+    return ApplyControlChanges(desired, false, false, setVendorControls, L"Vendor control updated.");
+}
+
+bool App::ApplyControlsEditCommit(int controlId)
+{
+    switch (controlId)
+    {
+    case IDC_BRIGHTNESS_VALUE:
+        return ApplyBrightnessEditChange();
+
+    case IDC_EXPOSURE_EDIT:
+        return ApplyExposureControlChange();
+    }
+
+    for (size_t i = 0; i < kVendorControlCount; ++i)
+    {
+        if (controlId == kVendorValueIds[i])
+        {
+            return ApplyVendorEditChange(i);
+        }
+    }
+
+    return false;
 }
 
 void App::CaptureStill()
@@ -1315,6 +1405,28 @@ LRESULT CALLBACK App::ControlsWindowProc(HWND hwnd, UINT message, WPARAM wParam,
     return DefWindowProcW(hwnd, message, wParam, lParam);
 }
 
+LRESULT CALLBACK App::ControlsEditSubclassProc(HWND hwnd,
+                                               UINT message,
+                                               WPARAM wParam,
+                                               LPARAM lParam,
+                                               UINT_PTR subclassId,
+                                               DWORD_PTR refData)
+{
+    auto* app = reinterpret_cast<App*>(refData);
+    if (app != nullptr && message == WM_KEYDOWN && wParam == VK_RETURN)
+    {
+        app->ApplyControlsEditCommit(static_cast<int>(subclassId));
+        return 0;
+    }
+
+    if (message == WM_CHAR && wParam == VK_RETURN)
+    {
+        return 0;
+    }
+
+    return DefSubclassProc(hwnd, message, wParam, lParam);
+}
+
 LRESULT App::HandleControlsWindowMessage(UINT message, WPARAM wParam, LPARAM lParam)
 {
     switch (message)
@@ -1370,7 +1482,49 @@ LRESULT App::HandleControlsWindowMessage(UINT message, WPARAM wParam, LPARAM lPa
             }
             return 0;
         }
+
+        if (message == WM_COMMAND && HIWORD(wParam) == EN_KILLFOCUS && !m_updatingControlsWindow)
+        {
+            if (ApplyControlsEditCommit(LOWORD(wParam)))
+            {
+                return 0;
+            }
+        }
+
         break;
+
+    case WM_CTLCOLORSTATIC:
+    {
+        const HWND control = reinterpret_cast<HWND>(lParam);
+        HDC dc = reinterpret_cast<HDC>(wParam);
+
+        const bool isEditControl =
+            control == m_brightnessValue ||
+            control == m_exposureEdit ||
+            std::any_of(m_vendorValues.begin(), m_vendorValues.end(), [control](HWND valueEdit)
+            {
+                return control == valueEdit;
+            });
+
+        if (isEditControl)
+        {
+            SetBkColor(dc, GetSysColor(COLOR_WINDOW));
+            SetTextColor(dc, IsWindowEnabled(control) ? GetSysColor(COLOR_WINDOWTEXT) : GetSysColor(COLOR_GRAYTEXT));
+            return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+        }
+
+        SetBkMode(dc, TRANSPARENT);
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_3DFACE));
+    }
+
+    case WM_CTLCOLOREDIT:
+    {
+        HDC dc = reinterpret_cast<HDC>(wParam);
+        SetBkColor(dc, GetSysColor(COLOR_WINDOW));
+        SetTextColor(dc, GetSysColor(COLOR_WINDOWTEXT));
+        return reinterpret_cast<LRESULT>(GetSysColorBrush(COLOR_WINDOW));
+    }
 
     case WM_CLOSE:
         ShowWindow(m_controlsWindow, SW_HIDE);
